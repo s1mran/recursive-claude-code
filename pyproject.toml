@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "recursive-claude-code"
+version = "0.1.0"
+description = "An agentic coding assistant that uses a Recursive Language Model to keep large tool output out of its own context."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["anthropic>=0.70.0"]
+
+[project.urls]
+Homepage = "https://github.com/s1mran/recursive-claude-code"
+
+# This is what makes `rlm` available as a command anywhere on your PATH.
+[project.scripts]
+rlm = "rlm_agent.cli:main"
+
+[tool.setuptools]
+packages = ["rlm_agent"]

@@ -1,6 +1,10 @@
 """Command-line entry point.
 
-    python -m rlm_agent <project_dir> "<task>"    [flags]
+    rlm "<task>"                  # operates on the current directory
+    rlm "<task>" -C path/to/proj  # or somewhere else
+
+`python -m rlm_agent ...` is identical — the `rlm` command is just an installed
+shortcut for it (see [project.scripts] in pyproject.toml).
 """
 
 from __future__ import annotations
@@ -13,12 +17,17 @@ from . import agent, config, tools, trace
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="rlm-agent",
+        prog="rlm",
         description="An agentic coding assistant that uses a Recursive Language "
                     "Model to keep large file/search output out of its own context.",
+        epilog='example:  rlm "add a /login route and a test for it"',
     )
-    parser.add_argument("project_dir", help="the folder the agent may read and write")
     parser.add_argument("task", help="what to do, in plain English")
+    # Defaults to the current directory so you can cd into any project and just
+    # say what you want. This also doubles as the sandbox boundary: the agent
+    # cannot read or write anything outside it.
+    parser.add_argument("-C", "--dir", dest="project_dir", default=".",
+                        help="the folder the agent may read and write (default: .)")
 
     parser.add_argument("--max-steps", type=int, default=config.MAX_STEPS,
                         help=f"hard cap on plan-act-observe turns (default: {config.MAX_STEPS})")

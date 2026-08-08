@@ -1,0 +1,2 @@
+[console_scripts]
+rlm = rlm_agent.cli:main

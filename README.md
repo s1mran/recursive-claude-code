@@ -10,35 +10,36 @@ returns only the relevant extract. Content too large for one sub-agent is split 
 sections and the process recurses, then the results are merged. Only the extract enters
 the main agent's context, so it can work on big projects without context rot.
 
-## Setup
+## Install
 
-Python 3.10+.
+Python 3.10+. Installs an `rlm` command you can run from any project.
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pipx install --editable .
+```
+
+Then put your key in `~/.zshrc` (or `~/.bashrc`) so it's there in every shell:
+
+```bash
 export ANTHROPIC_API_KEY="sk-ant-..."
 ```
 
 ## Run
+
+`cd` into any project and say what you want. The current directory is both the
+working folder and the sandbox boundary — the agent cannot touch anything outside it.
+
+```bash
+cd ~/some/project
+rlm "add a /login route and a test for it"
+rlm "explain how auth works here" -C ../other-project
+```
 
 Two checks that need no API key and cost nothing:
 
 ```bash
 python selftest.py      # sandbox, tools, recursion — against a stubbed model
 python demo_offline.py  # the full loop, building and testing a real Flask app
-```
-
-The real thing:
-
-```bash
-python -m rlm_agent <project_dir> "<task>"
-```
-
-```bash
-python -m rlm_agent ~/demo/flaskapp \
-  "Create a Flask app with a /login route that checks credentials against a
-   hardcoded dict and returns JSON. Add a test and run it."
 ```
 
 ## Flags

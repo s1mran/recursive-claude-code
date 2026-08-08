@@ -12,7 +12,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import agent, config, tools, trace
+from . import agent, config, llm, tools, trace
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,6 +53,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument("--no-commands", action="store_true",
                         help="disable run_command (read/write/edit only)")
+
+    # The control group, reachable from the same CLI. Everything else about the
+    # run is unchanged, so `rlm "task"` and `rlm --no-rlm "task"` differ in
+    # exactly one respect: whether large tool output is compressed by sub-agents
+    # or pasted in raw. This is the command-line equivalent of the benchmark's
+    # agent_rlm / agent_baseline pair.
+    parser.add_argument("--no-rlm", action="store_true",
+                        help="disable recursive compression: large tool output goes "
+                             "into the context raw (the baseline for comparison)")
     return parser
 
 
@@ -69,6 +78,7 @@ def main(argv: list[str] | None = None) -> int:
         leaf_char_limit=args.leaf_limit,
         max_rlm_depth=args.max_depth,
         allow_commands=not args.no_commands,
+        use_rlm=not args.no_rlm,
     )
 
     try:
@@ -77,8 +87,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
+    # Check credentials before printing the banner or touching anything, so a
+    # missing key is one readable line rather than a stack trace mid-run.
+    if not llm.credentials_available():
+        print(f"error: {llm.CREDENTIALS_HELP}", file=sys.stderr)
+        return 1
+
     try:
-        return agent.run(task=args.task, workspace=workspace, settings=settings)
+        # `.exit_code` because run() now returns a RunResult; the extra detail on
+        # it is what the benchmark harness reads.
+        return agent.run(task=args.task, workspace=workspace, settings=settings).exit_code
     except KeyboardInterrupt:
         trace.aborted("interrupted by user")
         return 130

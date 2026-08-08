@@ -176,7 +176,8 @@ def main() -> int:
         leaf_char_limit=700,
     )
 
-    exit_code = agent.run(task=TASK, workspace=tools.Workspace(project), settings=settings)
+    result = agent.run(task=TASK, workspace=tools.Workspace(project), settings=settings)
+    exit_code = result.exit_code
 
     print("Files the agent actually created:\n")
     for path in sorted(project.rglob("*")):

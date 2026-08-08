@@ -31,7 +31,7 @@ from __future__ import annotations
 
 # Imported as a module (not `from .llm import complete`) so that tests can swap
 # `llm.complete` for a fake sub-agent — see selftest.py.
-from . import llm, trace
+from . import llm, metrics, trace
 from .config import SUB_MAX_TOKENS, Settings
 
 # ---------------------------------------------------------------------------
@@ -147,6 +147,7 @@ def _leaf(
         trace.warn(f"{label}: cannot split further at {n:,} chars, truncating")
 
     trace.rlm_enter(depth, label, n, reason)
+    metrics.record_compression()
     out = _extract(
         text=payload + note,
         goal=goal,
@@ -157,6 +158,37 @@ def _leaf(
     )
     trace.rlm_exit(depth, label, n, len(out))
     return out
+
+
+def _truncate_raw(*, text: str, label: str, settings: Settings) -> str:
+    """The control group's version of `compress()`: no LLM, no recursion.
+
+    The naive path. Tool output goes straight back to the root agent verbatim,
+    with a plain character cutoff as the only concession — and that cutoff is
+    sized off the model's real context window, so for any normal file this
+    function returns `text` completely unchanged and costs nothing.
+
+    Two deliberate choices keep the control fair:
+
+      * The cut is a simple slice. Summarising here would smuggle a second LLM
+        call into the baseline and destroy the very thing being measured.
+      * The cut is ANNOUNCED. An agent that cannot tell it saw only part of a
+        file would be an unfairly bad baseline; we want to measure the cost of a
+        full context, not the cost of being lied to.
+    """
+    n = len(text)
+    if n <= settings.baseline_char_limit:
+        # The overwhelmingly common case: nothing happens at all.
+        return text
+    trace.warn(
+        f"{label}: {n:,} chars exceeds the {settings.baseline_char_limit:,}-char "
+        f"ceiling (~{settings.baseline_char_limit // 4:,} tokens), truncating (no RLM)"
+    )
+    return (
+        text[: settings.baseline_char_limit]
+        + f"\n\n[TRUNCATED: only the first {settings.baseline_char_limit:,} of "
+        f"{n:,} characters are shown.]"
+    )
 
 
 def compress(
@@ -172,6 +204,12 @@ def compress(
     Returns text that is (almost always) under `direct_char_limit`.
     """
     n = len(text)
+
+    # --- Case 0: the RLM is switched off (the benchmark's control group).
+    # Hand back the raw text, capped. Every other line of this file is dead code
+    # for `agent_baseline`, which is exactly the point of the comparison.
+    if not settings.use_rlm:
+        return _truncate_raw(text=text, label=label, settings=settings)
 
     # --- Case 1: small enough. No LLM call at all — this is the common case
     # and it costs nothing. Most tool results never trigger recursion.

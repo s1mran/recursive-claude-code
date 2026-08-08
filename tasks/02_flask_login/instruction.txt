@@ -1,0 +1,15 @@
+The file app.py contains a small Flask app for a notes service.
+
+Add a POST /login route to it.
+
+Behaviour:
+- It accepts a JSON body with "username" and "password".
+- If the username exists in the app's user store and the password matches,
+  respond with HTTP 200 and the JSON body {"success": true, "user": "<username>"}.
+- If the username is unknown, or the password is wrong, respond with HTTP 401.
+  Do not reveal which of the two was wrong.
+- If "username" or "password" is missing from the body, respond with HTTP 400.
+- Reuse the app's existing conventions for error responses rather than inventing
+  a new error shape.
+
+Do not change the behaviour of any route that already exists.

@@ -1,0 +1,13 @@
+Create a file called strings.py in the project root.
+
+It must define a single function:
+
+    reverse(text)
+
+which returns the characters of `text` in reverse order. For example,
+reverse("hello") returns "olleh".
+
+Requirements:
+- reverse("") must return "" (not None, and not an error).
+- If `text` is not a str, raise a TypeError.
+- Do not print anything at import time.

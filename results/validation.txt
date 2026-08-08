@@ -1,0 +1,89 @@
+
+================================================================================================
+  AGENT BENCHMARK
+================================================================================================
+  tasks    3  (01_reverse_string, 02_flask_login, 03_large_context)
+  agents   agent_oracle, agent_noop
+  repeats  1   ->  6 agent runs, ~28 tests per pass
+  timeout  900s per run
+================================================================================================
+
+=== task: 01_reverse_string ===
+  [1/6] agent_oracle run 1/1 ...
+      PASS  tests 6/6  0.0s  steps=1  calls=0  tokens=0
+  [2/6] agent_noop run 1/1 ...
+      FAIL  tests 0/6  0.0s  steps=0  calls=0  tokens=0
+
+=== task: 02_flask_login ===
+  [3/6] agent_oracle run 1/1 ...
+      PASS  tests 11/11  0.0s  steps=1  calls=0  tokens=0
+  [4/6] agent_noop run 1/1 ...
+      FAIL  tests 3/11  0.0s  steps=0  calls=0  tokens=0
+
+=== task: 03_large_context ===
+  [5/6] agent_oracle run 1/1 ...
+      PASS  tests 13/13  0.1s  steps=1  calls=0  tokens=0
+  [6/6] agent_noop run 1/1 ...
+      FAIL  tests 3/13  0.0s  steps=0  calls=0  tokens=0
+
+================================================================================================
+  PER-TASK SUMMARY
+================================================================================================
+  task                   agent             pass%   time_s   steps   calls     tokens
+------------------------------------------------------------------------------------------------
+  01_reverse_string      agent_oracle       100%      0.0       1       0          0
+  01_reverse_string      agent_noop           0%      0.0       0       0          0
+------------------------------------------------------------------------------------------------
+  02_flask_login         agent_oracle       100%      0.0       1       0          0
+  02_flask_login         agent_noop           0%      0.0       0       0          0
+------------------------------------------------------------------------------------------------
+  03_large_context       agent_oracle       100%      0.1       1       0          0
+  03_large_context       agent_noop           0%      0.0       0       0          0
+------------------------------------------------------------------------------------------------
+
+================================================================================================
+  OVERALL SUMMARY  (medians across all tasks and runs)
+================================================================================================
+  agent             runs  pass%   time_s   steps   calls     tokens  not-done
+------------------------------------------------------------------------------------------------
+  agent_oracle         3   100%      0.0       1       0          0         0
+  agent_noop           3     0%      0.0       0       0          0         0
+------------------------------------------------------------------------------------------------
+
+================================================================================================
+  FAILURES (3 of 6 runs)
+================================================================================================
+  01_reverse_string      agent_noop       run 1 [done] tests 0/6
+      agent_noop intentionally does nothing
+  02_flask_login         agent_noop       run 1 [done] tests 3/11
+      agent_noop intentionally does nothing
+  03_large_context       agent_noop       run 1 [done] tests 3/13
+      agent_noop intentionally does nothing
+================================================================================================
+
+================================================================================================
+  HEAD TO HEAD:  agent_oracle  vs  agent_noop
+================================================================================================
+  pass rate                agent_oracle       100%   agent_noop         0%   -> agent_oracle higher by 100 points
+  wall-clock time (s)      agent_oracle        0.0   agent_noop        0.0   -> TIE (within 15%)
+  root steps               agent_oracle 1 vs agent_noop 0
+  total LLM calls          both zero
+  total tokens             both zero
+------------------------------------------------------------------------------------------------
+  How to read this
+------------------------------------------------------------------------------------------------
+  The RLM trade is visible in two columns at once. Expect the RLM agent to
+  show MORE total_llm_calls (it spends sub-agent calls to compress tool
+  output) while holding root_steps and total_tokens down (the root agent
+  never sees the raw text). If it loses on all three at once, the
+  compression is not paying for itself on these tasks.
+
+  Sample size: 3 task(s) x 1 run(s) = 3 runs per agent.
+  These numbers are DIRECTIONAL, not definitive. Gaps under 15% (or 10 points of pass rate) are
+  reported as ties on purpose — at this sample size they are noise. To turn a
+  tie into a real result, add tasks rather than repeats: task variety, not
+  more samples of the same task, is what makes the comparison generalise.
+================================================================================================
+
+  Per-run results written to: results/validation.csv
+

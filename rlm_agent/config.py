@@ -40,6 +40,43 @@ LEAF_CHAR_LIMIT = 24_000
 MAX_RLM_DEPTH = 2
 
 # ---------------------------------------------------------------------------
+# The benchmark's control group
+# ---------------------------------------------------------------------------
+# With `use_rlm=False` the agent keeps the same loop, prompt, tools and model,
+# but tool output goes into its context RAW instead of being compressed by
+# sub-agents. That is the "naive agent" the RLM is meant to beat, and making it
+# a flag rather than a second implementation is what keeps the comparison
+# honest: exactly one thing differs between the two agents.
+#
+# The baseline needs a truncation ceiling, but choosing it carelessly rigs the
+# experiment. A cap far below the model's real context window does not measure
+# "the cost of a full context" — it measures the cost of being blindfolded, and
+# it hands the RLM a win it did not earn. So the ceiling is derived from the
+# model's ACTUAL context window and set high enough that ordinary files (even a
+# few thousand lines) pass through completely untouched. Truncation is a
+# last-resort guard against a hard API error, not a feature of the baseline.
+#
+# claude-opus-5, claude-opus-4-8 and claude-sonnet-5 all have a 1M-token window.
+# If you benchmark a smaller model, change this.
+MODEL_CONTEXT_TOKENS = 1_000_000
+
+# Rough chars-per-token for code and English prose. Used only to convert the
+# token-denominated budget below into the character units the tools deal in. For
+# an exact count the API's /v1/messages/count_tokens endpoint is the authority;
+# an estimate is fine for a safety ceiling.
+CHARS_PER_TOKEN = 4
+
+# What fraction of the window a SINGLE tool result may occupy. The remainder is
+# left for the system prompt, the accumulated conversation, and the reply. At
+# 15% one enormous read cannot single-handedly exhaust the window, while a
+# 2,000-line source file (~17k tokens) is nowhere near the limit and arrives
+# verbatim.
+BASELINE_RESULT_FRACTION = 0.15
+
+BASELINE_CHAR_LIMIT = int(MODEL_CONTEXT_TOKENS * CHARS_PER_TOKEN * BASELINE_RESULT_FRACTION)
+# = 600,000 chars, roughly 150,000 tokens.
+
+# ---------------------------------------------------------------------------
 # Tool safety / ergonomics
 # ---------------------------------------------------------------------------
 COMMAND_TIMEOUT_SECONDS = 120
@@ -74,3 +111,7 @@ class Settings:
     leaf_char_limit: int = LEAF_CHAR_LIMIT
     max_rlm_depth: int = MAX_RLM_DEPTH
     allow_commands: bool = True
+
+    # False turns this into the benchmark's control group — see BASELINE_CHAR_LIMIT.
+    use_rlm: bool = True
+    baseline_char_limit: int = BASELINE_CHAR_LIMIT

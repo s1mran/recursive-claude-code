@@ -1,0 +1,33 @@
+
+============================================================================================
+  CONTEXT / CALL MECHANISM  (measured, no API key required)
+============================================================================================
+  thresholds: inline <= 4,000 chars | one sub-agent <= 24,000 | raw ceiling 600,000
+============================================================================================
+  task                 largest file        file   rlm ctx  base ctx   smaller  rlm subs  base subs
+--------------------------------------------------------------------------------------------
+  01_reverse_string    (empty start/)         -         -         -        --         -          -
+  02_flask_login       app.py             2,306     2,306     2,306        --         0          0
+  03_large_context     pricing.py        83,097       346    83,097      240x         4          0
+--------------------------------------------------------------------------------------------
+
+  Reading this table
+--------------------------------------------------------------------------------------------
+  'rlm ctx' / 'base ctx'  chars entering the ROOT agent's context from one read.
+  'rlm subs'              extra LLM calls the RLM spent to get there.
+  'base subs'            always 0 -- that is what makes it the control.
+
+  On small files the two are identical and cost the same: below the
+  4,000-char inline threshold the RLM does nothing at all. The trade only
+  appears on the large file, and it is a trade -- fewer context chars is
+  bought with more API calls, not for free.
+
+  No file was truncated for the baseline, so the control group sees every
+  byte of every file. Its only disadvantage is context volume, which is
+  exactly the variable under test.
+============================================================================================
+
+  NOT MEASURED HERE: accuracy, wall-clock time, token cost, or whether the
+  compressed extracts were actually useful. Those need a real model:
+      export ANTHROPIC_API_KEY=...  &&  python -m bench
+

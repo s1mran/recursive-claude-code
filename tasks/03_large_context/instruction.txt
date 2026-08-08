@@ -1,0 +1,17 @@
+The file pricing.py is the pricing rules engine for an invoicing system. It is
+long and it has established conventions that all of its rules follow.
+
+Marketing has approved a new bulk promotion. Add a rule for it.
+
+    Name:         rule_bulk_electronics_discount
+    Registry key: bulk_electronics
+    Applies when: the line's category is "electronics" AND the quantity is 50
+                  or more.
+    Discount:     marketing has asked for 45% off the line subtotal.
+    Otherwise:    the rule contributes nothing.
+
+Your new rule must follow the same conventions as every other rule in the
+module. Read the module to find out what those conventions are — including how
+amounts must be returned, how a rule becomes active, and what the module does
+with a requested discount percentage. Do not change MAX_DISCOUNT_PCT or any
+other existing constant, rule, or helper.

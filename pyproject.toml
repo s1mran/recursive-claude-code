@@ -19,3 +19,14 @@ rlm = "rlm_agent.cli:main"
 
 [tool.setuptools]
 packages = ["rlm_agent"]
+
+[tool.pytest.ini_options]
+# Bare `pytest` runs THIS project's tests, in tests/.
+#
+# tasks/*/tests/ is excluded deliberately. Those suites are benchmark fixtures:
+# they are written to run against a working directory where an agent has already
+# done the work, so collecting them here fails ~30 tests by design and tells you
+# nothing. The harness runs them itself with an explicit path (see
+# bench/testrunner.py), which this setting does not affect.
+testpaths = ["tests"]
+norecursedirs = ["tasks", ".venv", "venv", "results", "build", "dist", "*.egg-info"]

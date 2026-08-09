@@ -1,89 +1,86 @@
 # LinkedIn post draft
 
-Edit freely — this is a starting point, not a finished thing. Notes on choices are
-at the bottom.
+Edit freely. Notes on the choices are at the bottom.
 
 ---
 
 I built a coding agent that uses recursive summarisation to keep large files out
-of its own context. Then I built a benchmark to find out whether that actually
-helps.
+of its own context — then built a benchmark to find out whether it actually helps.
 
-The honest answer: it depends on what you're short of.
+The most useful result came from the version I expected to win.
 
-On a task requiring an agent to modify a 2,000-line file, against an identical
-agent with the compression switched off:
+I ran three agents on the same task: modify a 2,000-line file. Identical loop,
+tools, model, prompts, step budget. One setting differs — when a sub-agent gets
+called.
 
-→ Tokens: 74,230 vs 155,482. Less than half.
-→ Wall clock: 96s vs 29s. More than triple.
-→ Accuracy: 13/13 tests both ways. Identical.
+→ Compress every large read automatically: 87,898 tokens, 12 API calls, 103s
+→ Let the agent decide when to compress: 157,320 tokens, 5 calls, 35s
+→ Never compress: 156,263 tokens, 5 calls, 26s
 
-Neither one won. It buys tokens with latency, at roughly 2:3.
+All three passed every test, three runs each.
 
-Three things I didn't expect:
+Look at the middle row. That agent had a delegation tool, a prompt explaining
+exactly when to reach for it — and across three runs it never used it once. Not
+reluctantly. Never.
 
-1. On small files it does nothing at all.
-Two of my three tasks came out identical to within 0.4% on every metric, because
-both files sat under the threshold where compression kicks in. If I'd averaged
-across tasks, I'd have been averaging in two ties and reporting a much smaller
-effect than the one real datapoint showed. Task selection isn't a detail in
-benchmarking — it's most of the result.
+So it collapsed into the baseline. Same steps, same calls, same tokens.
 
-2. The baseline's cost was accumulation, not the read.
-155k tokens across 5 API calls is ~31k per call. It wasn't expensive to read the
-file once; it was expensive to carry it in the conversation history on every
-subsequent turn. That's the thing compression is actually buying you.
+That's the finding I keep thinking about. The RLM paper delegates on demand: the
+model calls a sub-LLM when it decides it needs to *understand* something too large
+to read. Sound design. It just has almost nothing to do on a coding task.
 
-3. I'd diverged from the paper in a way that mattered.
-The RLM paper delegates on demand — the model calls a sub-LLM when it decides it
-needs comprehension, after exploring with ordinary code for free. Mine compressed
-every large read automatically. So it spent sub-agent calls answering questions a
-grep would have answered exactly, for nothing.
+Because coding is dominated by retrieval, not comprehension. Find the exact text,
+change it. And retrieval is precisely what a lossy summary is worst at — my edit
+tool matches character-for-character, so a summary saying "lines 42-58 define the
+handler" can't be edited from. The agent has to go read it again anyway.
 
-Worse, for a coding agent specifically: a summary saying "lines 42-58 define the
-handler" is useless when your edit tool requires character-for-character matching.
-The agent has to go read it again anyway.
+Given the choice, it skipped straight to reading.
 
-Both are fixed now, and there's a third variant that follows the paper properly.
-That comparison hasn't been run yet.
+Two other things I didn't expect:
 
-Then I went after the latency, which had an embarrassingly simple cause: the
-sub-agent calls were running one after another. Sections of a split file are
-independent — no sub-agent reads another's output — so sequencing them bought
-nothing but wall-clock.
+The eager version still halves token usage — 88k vs 156k — but pays 5 extra API
+calls and 4x the wall clock for it. And it needs 2 more steps than the others,
+which is exactly the summary-then-re-read tax showing up in the data.
 
-Making them concurrent cut the compression phase 4x (12.0s to 3.0s on a stubbed
-harness), with byte-identical output. Same calls, same tokens, same result, less
-waiting. The only real constraints were keeping the merge order stable so line
-references still read top-to-bottom, and capping in-flight requests so recursion
-couldn't fan out into a rate limit.
+The baseline's cost was never the read. 156k tokens across 5 calls is ~31k per
+call: expensive because it carries the whole file in history on every subsequent
+turn. Accumulation, not retrieval. That's the real thing compression buys.
 
-One caveat I want to be loud about: the head-to-head above is ONE run per task.
-It's an anecdote, not a result. The direction is probably real; the magnitude I
-wouldn't defend. My harness prints "TIE" for gaps under 15% specifically to stop
-me fooling myself at this sample size.
+I also went after the latency, which had an embarrassingly simple cause — the
+sub-agent calls ran one after another. Sections of a split file are independent,
+so sequencing them bought nothing but waiting. Concurrent now: 4x faster on that
+phase, byte-identical output, same calls and tokens. The only real constraints
+were keeping merge order stable so line references still read top-to-bottom, and
+capping in-flight requests so recursion couldn't fan out into a rate limit.
 
-Code and raw data: github.com/s1mran/recursive-claude-code
+Caveat I want to be loud about: this is 3 runs on one task. Enough to see the
+spread is small (<5% within an arm), not enough to generalise across task types.
+My harness prints "TIE" for gaps under 15% specifically to stop me fooling myself.
+
+Nothing here was an accuracy argument. All nine runs scored 13/13. It's entirely
+about cost — and which cost you're short of decides the answer.
+
+Code, harness and raw CSVs: github.com/s1mran/recursive-claude-code
 
 ---
 
 ## Notes on this draft
 
-**What it deliberately does not say.** No "X% faster", no "RLM wins". The data
-doesn't support a winner, and a post claiming one from N=1 is the kind of thing
-that gets picked apart in the comments by someone who reads the CSV.
+**The hook is the negative result.** "I gave it the tool and it refused to use it"
+is more interesting, and more credible, than any speed claim. Leading with the
+thing that didn't work is what makes the rest worth reading.
 
-**Why the caveat is near the end and not buried.** Stating the sample size
-plainly is what makes the rest credible. It also pre-empts the most obvious
-critique.
+**What it deliberately does not say.** No "X% faster", no winner. All three arms
+passed everything; the data does not support a winner, and claiming one from 3
+runs is how you get taken apart in the comments by someone who opens the CSV.
 
-**Why "three things I didn't expect" works.** The findings are more interesting
-than the headline number, and the third one — where the implementation diverged
-from the paper — is the strongest content in the post. Being specific about what
-you got wrong reads as competence, not weakness.
+**Why the sample size is stated plainly.** It pre-empts the obvious critique and
+makes everything above it more trustworthy, not less.
 
-**Length.** ~350 words. LinkedIn truncates around 200 characters, so the first
-two lines carry the whole hook. Consider cutting finding 2 if you want it shorter.
+**Length.** ~420 words — longish for LinkedIn. If you want it shorter, cut the two
+"other things I didn't expect" paragraphs; the delegation finding stands alone.
+The first two lines carry the hook, since LinkedIn truncates around 200 chars.
 
-**Before posting:** re-read the numbers against
-`results/runs-opus5-eager-vs-off.csv` and confirm the repo link resolves.
+**Before posting:** numbers should match
+`results/runs-20260809-163427.csv`, and note those runs predate the concurrency
+fix — so the 103s figure does not include it. Say so if anyone asks.

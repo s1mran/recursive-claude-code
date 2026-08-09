@@ -109,49 +109,62 @@ same contrast by hand with `rlm "task"` vs `rlm --no-rlm "task"`.
 
 ## Results
 
-### Head to head: recursive compression vs. no compression
+### Three delegation policies, one variable
 
-Both agents are the same program with one flag flipped — same loop, tools, model,
-prompts and step budget — so the only variable is how large content reaches the
-root agent.
+All three arms are the same program with one setting changed — same loop, tools,
+model, prompts and step budget.
 
-**Config:** `claude-opus-5`, effort high/low, **1 run per task**.
+**Config:** `claude-sonnet-5`, effort medium/medium, task 03 (83k-char file),
+**3 runs per arm**. Medians.
 
-| Task | Agent | Pass | Steps | LLM calls | **Tokens** | Time |
-|---|---|---|---:|---:|---:|---:|
-| 01 reverse string *(from scratch)* | rlm | 6/6 | 3 | 3 | 5,933 | 14.5s |
-| 01 reverse string | baseline | 6/6 | 3 | 3 | 5,911 | 13.8s |
-| 02 flask login *(2.3k file)* | rlm | 11/11 | 4 | 4 | 11,830 | 21.4s |
-| 02 flask login | baseline | 11/11 | 4 | 4 | 11,754 | 20.3s |
-| **03 large context** *(83k file)* | **rlm** | 13/13 | 6 | **12** | **74,230** | **96.2s** |
-| **03 large context** | **baseline** | 13/13 | 5 | **5** | **155,482** | **28.6s** |
+| Arm | Delegation | Pass | Steps | LLM calls | *of which sub* | **Tokens** | Time |
+|---|---|---|---:|---:|---:|---:|---:|
+| `agent_rlm` | eager | 3/3 | 7 | 12 | **5** | **87,898** | 102.7s |
+| `agent_rlm_ondemand` | on demand | 3/3 | 5 | 5 | **0** | 157,320 | 35.0s |
+| `agent_baseline` | off | 3/3 | 5 | 5 | 0 | 156,263 | 26.3s |
 
-Three findings, in order of how much they surprised me:
+Raw data: [`results/runs-20260809-163427.csv`](results/runs-20260809-163427.csv)
 
-**1. On small inputs the RLM does literally nothing.** Tasks 01 and 02 are
-identical to within 0.4% on every column. Both files sit under the 4,000-char
-inline threshold, so no sub-agent is ever spawned. Any "RLM vs baseline" claim
-that averages over tasks like these is averaging in two ties.
+**The on-demand agent never delegated once.** It had the `delegate` tool, the
+prompt explained when to use it, and across three runs it chose not to — every
+time. It read the file, searched it, pulled exact line ranges, and edited. On this
+task it is indistinguishable from the baseline: same steps, same calls, same
+tokens, same result.
 
-**2. On the large file it halved token usage — and tripled latency.** 74,230 vs
-155,482 tokens, for 96s vs 29s. The baseline's 155k across only 5 calls is ~31k
-per call: it re-sends the entire 83k-char file on *every* subsequent turn, and
-that accumulation is exactly what compression avoids. The RLM pays for it in
-sequential sub-agent calls.
+That is the most useful thing in the table. Coding work is dominated by
+*retrieval* — find the exact text, change it — and retrieval is precisely what a
+lossy summary is bad at. The paper's policy is sound; it just has little to do on
+a task like this. Recursive summarisation earns its keep when you need to
+*comprehend* more than fits, not when you need to locate and edit.
 
-**3. Accuracy was identical.** 13/13 both ways. The compression neither helped
-nor hurt correctness here — it only moved cost between two budgets.
+**Eager compression still halves tokens, and still costs latency.** 87,898 vs
+156,263 is a 1.8x reduction, bought with 5 extra API calls and ~4x the wall clock.
+It also took 2 more steps than the other arms (7 vs 5) — consistent with an agent
+that gets a summary, then has to go back for the literal text before it can edit.
 
-So neither "won". The RLM buys tokens with latency at roughly 2:3, and whether
-that trade is worth taking depends entirely on which one you are short of.
+**Accuracy was never the differentiator.** All nine runs scored 13/13. Nothing
+here is a correctness argument; it is entirely a cost argument, and which cost you
+care about decides the answer.
 
-> **This is one run per task.** It is an anecdote, not a benchmark result. The
-> harness prints `TIE` for gaps under 15% precisely because numbers at this
-> sample size are noise. The 2x token gap on task 03 is larger than that, but a
-> single sample cannot tell you whether it is stable. Treat the direction as
-> real and the magnitude as provisional.
+> **N=3 on one task.** Enough to see that the run-to-run spread is small (tokens
+> vary <5% within an arm), not enough to generalise across task types. Tasks 01
+> and 02 are omitted because both files sit under the 4,000-char inline threshold,
+> where all three arms are byte-identical by construction.
 >
-> Raw data: [`results/runs-opus5-eager-vs-off.csv`](results/runs-opus5-eager-vs-off.csv)
+> These runs **predate the concurrency fix below**, so the 102.7s does not include
+> it.
+
+<details>
+<summary>Earlier run: Opus, 2 arms, N=1</summary>
+
+The first head-to-head, kept for reference —
+[`results/runs-opus5-eager-vs-off.csv`](results/runs-opus5-eager-vs-off.csv).
+`claude-opus-5`, effort high/low, 1 run per task. Eager used 74,230 tokens vs the
+baseline's 155,482 on task 03, at 96.2s vs 28.6s, both 13/13. Tasks 01 and 02 came
+out identical to within 0.4%, which is what prompted dropping them from later
+runs.
+
+</details>
 
 ### Latency: sub-agent calls now run concurrently
 

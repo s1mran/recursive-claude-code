@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rlm_agent import llm, metrics, rlm
-from rlm_agent.config import Settings
+from rlm_agent.config import DELEGATION_EAGER, DELEGATION_OFF, Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 TASKS_DIR = PROJECT_ROOT / "tasks"
@@ -80,10 +80,10 @@ def _as_tool_output(path: Path) -> str:
     return "\n".join(f"{i:>5}  {line}" for i, line in enumerate(raw.splitlines(), start=1))
 
 
-def _run(text: str, *, use_rlm: bool) -> tuple[str, int]:
+def _run(text: str, *, delegation: str) -> tuple[str, int]:
     """Compress `text` under one configuration. Returns (observation, sub_calls)."""
     metrics.reset()
-    settings = Settings(use_rlm=use_rlm)  # shipped defaults, nothing tuned
+    settings = Settings(delegation=delegation)  # shipped defaults, nothing tuned
     # The trace prints the whole observation; silence it.
     with redirect_stdout(io.StringIO()):
         out = rlm.compress(
@@ -106,8 +106,8 @@ def measure_task(task_dir: Path) -> Measurement | None:
     largest = max(candidates, key=lambda p: p.stat().st_size)
 
     text = _as_tool_output(largest)
-    rlm_out, rlm_calls = _run(text, use_rlm=True)
-    base_out, base_calls = _run(text, use_rlm=False)
+    rlm_out, rlm_calls = _run(text, delegation=DELEGATION_EAGER)
+    base_out, base_calls = _run(text, delegation=DELEGATION_OFF)
 
     return Measurement(
         task=task_dir.name,

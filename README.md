@@ -109,53 +109,106 @@ same contrast by hand with `rlm "task"` vs `rlm --no-rlm "task"`.
 
 ## Results
 
-### What is measured
+### Head to head: recursive compression vs. no compression
 
-The context/call trade-off is fully determined by the code, so it can be measured
-exactly and without an API key (`python mechanism_report.py`). One `read_file` of
-each task's largest file:
+Both agents are the same program with one flag flipped — same loop, tools, model,
+prompts and step budget — so the only variable is how large content reaches the
+root agent.
 
-| Task | Largest file | File | RLM ctx | Baseline ctx | Smaller | RLM sub-calls | Baseline sub-calls |
-|---|---|---:|---:|---:|---:|---:|---:|
-| `01_reverse_string` | *(empty start/)* | – | – | – | – | – | – |
-| `02_flask_login` | `app.py` | 2,306 | 2,306 | 2,306 | – | 0 | 0 |
-| `03_large_context` | `pricing.py` | 83,097 | **346** | 83,097 | **240x** | **4** | 0 |
+**Config:** `claude-opus-5`, effort high/low, **1 run per task**.
 
-Thresholds: inline ≤ 4,000 chars · one sub-agent ≤ 24,000 · raw ceiling 600,000.
+| Task | Agent | Pass | Steps | LLM calls | **Tokens** | Time |
+|---|---|---|---:|---:|---:|---:|
+| 01 reverse string *(from scratch)* | rlm | 6/6 | 3 | 3 | 5,933 | 14.5s |
+| 01 reverse string | baseline | 6/6 | 3 | 3 | 5,911 | 13.8s |
+| 02 flask login *(2.3k file)* | rlm | 11/11 | 4 | 4 | 11,830 | 21.4s |
+| 02 flask login | baseline | 11/11 | 4 | 4 | 11,754 | 20.3s |
+| **03 large context** *(83k file)* | **rlm** | 13/13 | 6 | **12** | **74,230** | **96.2s** |
+| **03 large context** | **baseline** | 13/13 | 5 | **5** | **155,482** | **28.6s** |
 
-Three things this table says plainly:
+Three findings, in order of how much they surprised me:
 
-- **On small files the RLM does nothing.** Below the 4,000-char inline threshold
-  both agents are byte-identical at identical cost. The mechanism only engages
-  when there is something to engage on.
-- **On the large file it is a real trade, not a free win.** 240x less context is
-  bought with 4 extra API calls. Whether that exchange rate is worth it is an
-  empirical question, not something the architecture settles.
-- **The baseline is not blindfolded.** No file was truncated: the raw ceiling is
-  derived from the model's real 1M-token window, so the control group sees every
-  byte. Its only handicap is context *volume*, which is the variable under test.
+**1. On small inputs the RLM does literally nothing.** Tasks 01 and 02 are
+identical to within 0.4% on every column. Both files sit under the 4,000-char
+inline threshold, so no sub-agent is ever spawned. Any "RLM vs baseline" claim
+that averages over tasks like these is averaging in two ties.
 
-The harness itself is validated the same way, with a cheating agent and a
-do-nothing agent bracketing the range (`results/validation.txt`):
+**2. On the large file it halved token usage — and tripled latency.** 74,230 vs
+155,482 tokens, for 96s vs 29s. The baseline's 155k across only 5 calls is ~31k
+per call: it re-sends the entire 83k-char file on *every* subsequent turn, and
+that accumulation is exactly what compression avoids. The RLM pays for it in
+sequential sub-agent calls.
 
-| Agent | Pass rate | Purpose |
+**3. Accuracy was identical.** 13/13 both ways. The compression neither helped
+nor hurt correctness here — it only moved cost between two budgets.
+
+So neither "won". The RLM buys tokens with latency at roughly 2:3, and whether
+that trade is worth taking depends entirely on which one you are short of.
+
+> **This is one run per task.** It is an anecdote, not a benchmark result. The
+> harness prints `TIE` for gaps under 15% precisely because numbers at this
+> sample size are noise. The 2x token gap on task 03 is larger than that, but a
+> single sample cannot tell you whether it is stable. Treat the direction as
+> real and the magnitude as provisional.
+>
+> Raw data: [`results/runs-opus5-eager-vs-off.csv`](results/runs-opus5-eager-vs-off.csv)
+
+### Latency: sub-agent calls now run concurrently
+
+The 96s above had a simple cause — sections of a split file were compressed one
+after another. They are independent by construction (no sub-agent reads another's
+output), so sequencing them bought nothing but wall-clock.
+
+They now run in parallel, capped by `MAX_PARALLEL_SECTIONS` (4) and a process-wide
+`MAX_CONCURRENT_LLM_CALLS` (8) so recursive fan-out cannot trigger a rate limit.
+Measured on a stubbed harness with a 3s-per-call delay:
+
+| | Compression phase | Output |
 |---|---:|---|
-| `agent_oracle` | 100% | Ceiling. Proves every task is actually solvable. |
-| `agent_noop` | 0% | Floor. Proves no task passes without the work being done. |
+| sequential | 12.0s | 218 chars |
+| parallel x4 | **3.0s** | 218 chars (identical) |
 
-### What is not measured yet
+Same call count, same tokens, same bytes back — only the waiting changed. Merge
+order is preserved so `L42-L58` references still read top-to-bottom, and a test
+asserts both that and determinism across repeated concurrent runs.
 
-**Accuracy, wall-clock time and token cost for `agent_rlm` vs `agent_baseline`
-have not been run.** Those require a real model and real spend, and no numbers
-for them appear anywhere in this repo. To produce them:
+**The end-to-end effect on the 96s figure has not been re-measured** — that needs
+a live run.
 
-```bash
-export ANTHROPIC_API_KEY="sk-ant-..."
-python -m bench                      # 3 tasks x 2 agents x 5 runs
-```
+### Where this diverges from the RLM paper
 
-That writes `results/runs.csv` and prints per-task, overall and head-to-head
-tables. When reading them, `total_llm_calls` and `total_tokens` must be read
-together — the RLM is *expected* to lose on call count and should win on context
-size; the open question is accuracy. With 3 tasks at N=5 the result will be
-directional only, and the harness deliberately prints `TIE` for gaps under 15%.
+Comparing the implementation against the reference notebook surfaced two design
+choices that a coding agent is unusually sensitive to:
+
+- **Delegation is eager, not on demand.** The paper's agent calls `llm_query()`
+  when *it* decides comprehension is needed, after exploring with free code.
+  Compressing every large read automatically spends sub-agent calls on questions
+  a `grep` would have answered exactly, for nothing.
+- **Summaries are lossy; `edit_file` is not.** A condensed extract saying
+  "L42-L58 defines the handler" cannot be pasted into an edit that matches
+  `old_text` character-for-character. The agent has to read again anyway.
+
+Both are now addressed. `read_lines(path, start, end)` returns exact text for
+zero LLM calls, and a third arm — `agent_rlm_ondemand` — makes delegation an
+explicit tool the agent chooses, following the paper. **That three-way comparison
+has not been run yet.**
+
+### The mechanism, measured without an API key
+
+The context/call trade-off is decided by code, so it can be measured exactly and
+for free (`python mechanism_report.py`):
+
+| Task | Largest file | File | RLM ctx | Baseline ctx | Smaller | RLM sub-calls |
+|---|---|---:|---:|---:|---:|---:|
+| `01_reverse_string` | *(empty start/)* | – | – | – | – | – |
+| `02_flask_login` | `app.py` | 2,306 | 2,306 | 2,306 | – | 0 |
+| `03_large_context` | `pricing.py` | 83,097 | **346** | 83,097 | **240x** | **4** |
+
+No file is truncated for the baseline: the raw ceiling is derived from the
+model's real 1M-token window, so the control group sees every byte. Its only
+handicap is context *volume*, which is the variable under test.
+
+The harness is calibrated at both ends — `agent_oracle` (writes the known answer)
+scores 100%, `agent_noop` (does nothing) scores 0% — proving the tasks are
+solvable and that none pass for free. Both run without an API key, as does
+`RLM_FAKE_LLM=1 python -m bench`, which exercises the entire pipeline offline.

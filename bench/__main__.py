@@ -22,7 +22,12 @@ from bench.runner import DEFAULT_TIMEOUT_SECONDS, RunnerConfig, run_benchmark
 from bench.tasks import TaskError, discover_tasks
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_AGENTS = ["agent_rlm", "agent_baseline"]
+# Three delegation policies, one variable between them. Listing all three by
+# default is deliberate: comparing eager against off alone cannot tell you
+# whether the RLM's cost is inherent to delegation or an artefact of doing it
+# automatically -- which is exactly the question the on-demand arm answers.
+# Narrow with --agents when you want a cheaper run.
+DEFAULT_AGENTS = ["agent_rlm", "agent_rlm_ondemand", "agent_baseline"]
 
 
 def build_parser() -> argparse.ArgumentParser:

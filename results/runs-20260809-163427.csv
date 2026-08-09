@@ -1,0 +1,10 @@
+task,agent,run_number,task_success,tests_passed,tests_total,time_sec,root_steps,total_llm_calls,total_tokens,agent_status,detail
+03_large_context,agent_rlm,1,1,13,13,103.82,7,12,85481,done,
+03_large_context,agent_rlm,2,1,13,13,102.69,7,12,87898,done,
+03_large_context,agent_rlm,3,1,13,13,94.16,7,12,91892,done,
+03_large_context,agent_rlm_ondemand,1,1,13,13,35.16,5,5,157320,done,
+03_large_context,agent_rlm_ondemand,2,1,13,13,30.08,5,5,157153,done,
+03_large_context,agent_rlm_ondemand,3,1,13,13,34.99,5,5,157547,done,
+03_large_context,agent_baseline,1,1,13,13,29.48,5,5,156521,done,
+03_large_context,agent_baseline,2,1,13,13,24.05,5,5,156052,done,
+03_large_context,agent_baseline,3,1,13,13,26.3,5,5,156263,done,

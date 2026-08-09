@@ -13,13 +13,21 @@ SDK details, and swapping the provider later means editing one file.
 from __future__ import annotations
 
 import json
+import os
+import threading
 from typing import Any
 
 import anthropic
 
 from . import metrics
+from .config import MAX_CONCURRENT_LLM_CALLS
 
 _client: anthropic.Anthropic | None = None
+
+# Caps API calls in flight process-wide. Sub-agent sections run concurrently, and
+# recursion multiplies that fan-out, so without a ceiling one large file could
+# open a couple of dozen simultaneous requests and earn a 429.
+_INFLIGHT = threading.BoundedSemaphore(MAX_CONCURRENT_LLM_CALLS)
 
 
 class LLMError(RuntimeError):
@@ -68,7 +76,14 @@ def get_client() -> anthropic.Anthropic:
     """
     global _client
     if _client is None:
-        _client = anthropic.Anthropic()
+        if os.environ.get("RLM_FAKE_LLM"):
+            # Offline smoke-test mode. Everything else in the system runs for
+            # real; only the network is removed. See rlm_agent/fake_llm.py.
+            from .fake_llm import FakeClient
+
+            _client = FakeClient()
+        else:
+            _client = anthropic.Anthropic()
     return _client
 
 
@@ -108,7 +123,8 @@ def _create(*, kind: str, **kwargs: Any) -> Any:
     keeping them apart is what exposes the RLM's calls-for-context trade.
     """
     try:
-        response = get_client().messages.create(**kwargs)
+        with _INFLIGHT:
+            response = get_client().messages.create(**kwargs)
     except TypeError as exc:
         if "authentication" in str(exc).lower():
             raise LLMError(CREDENTIALS_HELP) from exc

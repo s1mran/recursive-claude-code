@@ -115,43 +115,71 @@ def test_oracle_hits_the_ceiling_and_noop_hits_the_floor(tmp_path):
     )
 
 
-def test_the_two_benchmarked_agents_differ_in_exactly_one_setting():
+def _benchmark_arms():
+    sys.path.insert(0, str(PROJECT_ROOT))
+    import agent_baseline
+    import agent_rlm
+    import agent_rlm_ondemand
+
+    return [agent_rlm, agent_rlm_ondemand, agent_baseline]
+
+
+def test_every_pair_of_arms_differs_in_exactly_one_setting():
     """Parity guard for the controlled experiment.
 
-    The comparison is only valid if `agent_rlm` and `agent_baseline` differ in
-    one variable. This asserts that mechanically, so a well-meaning edit to one
-    adapter cannot quietly break the control without turning a test red.
+    The comparison is only valid if the arms differ in one variable. Checked over
+    every PAIR rather than against a single reference, so no arm can drift
+    independently -- a well-meaning edit to any adapter turns this red.
     """
     import dataclasses
+    from itertools import combinations
 
-    sys.path.insert(0, str(PROJECT_ROOT))
-    import agent_baseline
-    import agent_rlm
-
-    rlm_settings = agent_rlm.build_settings()
-    base_settings = agent_baseline.build_settings()
-
-    differing = [
-        field.name
-        for field in dataclasses.fields(rlm_settings)
-        if getattr(rlm_settings, field.name) != getattr(base_settings, field.name)
-    ]
-    assert differing == ["use_rlm"], (
-        f"expected the two agents to differ only in use_rlm, but these differ: "
-        f"{differing}. The comparison is no longer controlled."
-    )
+    arms = _benchmark_arms()
+    for first, second in combinations(arms, 2):
+        a, b = first.build_settings(), second.build_settings()
+        differing = [
+            field.name
+            for field in dataclasses.fields(a)
+            if getattr(a, field.name) != getattr(b, field.name)
+        ]
+        assert differing == ["delegation"], (
+            f"{first.__name__} vs {second.__name__} should differ only in "
+            f"delegation, but these differ: {differing}. "
+            f"The comparison is no longer controlled."
+        )
 
 
-def test_both_agents_share_the_same_loop_and_tools():
+def test_the_three_arms_use_three_distinct_policies():
+    """Two arms sharing a policy would be the same agent benchmarked twice."""
+    policies = sorted(arm.build_settings().delegation for arm in _benchmark_arms())
+    assert policies == ["eager", "off", "ondemand"], policies
+
+
+def test_all_arms_share_the_same_loop_and_tools():
     """The other half of parity: same code, not just same configuration."""
-    sys.path.insert(0, str(PROJECT_ROOT))
-    import agent_baseline
-    import agent_rlm
+    arms = _benchmark_arms()
+    reference = arms[0]
+    for arm in arms[1:]:
+        assert arm.agent.run is reference.agent.run, f"{arm.__name__} uses a different loop"
+        assert arm.tools.TOOLS is reference.tools.TOOLS, f"{arm.__name__} uses different tools"
+        assert arm.MODEL == reference.MODEL, f"{arm.__name__} uses a different model"
+        assert arm.MAX_STEPS == reference.MAX_STEPS, f"{arm.__name__} has a different step cap"
 
-    assert agent_rlm.agent.run is agent_baseline.agent.run, "the agents use different loops"
-    assert agent_rlm.tools.TOOLS is agent_baseline.tools.TOOLS, "the agents use different tools"
-    assert agent_rlm.MODEL == agent_baseline.MODEL, "the agents use different models"
-    assert agent_rlm.MAX_STEPS == agent_baseline.MAX_STEPS, "the agents have different step caps"
+
+def test_delegate_tool_is_offered_only_under_the_ondemand_policy():
+    """An agent must never be told about a tool its configuration would refuse."""
+    sys.path.insert(0, str(PROJECT_ROOT))
+    from rlm_agent import agent as agent_mod
+    from rlm_agent import tools as tools_mod
+    from rlm_agent.config import Settings
+
+    for policy, expected in (("eager", False), ("ondemand", True), ("off", False)):
+        settings = Settings(delegation=policy)
+        prompt = agent_mod.build_system_prompt(settings)
+        assert ("delegate(path, query)" in prompt) is expected, (
+            f"{policy}: delegate advertised={not expected}, expected {expected}"
+        )
+        assert ("delegate" in tools_mod.available_tools(settings)) is expected
 
 
 def test_context_overflow_is_classified_separately_from_other_400s():
@@ -188,3 +216,141 @@ def test_context_overflow_is_classified_separately_from_other_400s():
         assert llm._is_context_overflow(make_400(message)), f"should be overflow: {message}"
     for message in not_overflow:
         assert not llm._is_context_overflow(make_400(message)), f"should NOT be overflow: {message}"
+
+
+def test_fake_llm_mode_runs_the_whole_pipeline_without_errors(tmp_path):
+    """End-to-end smoke test of every arm, with the network removed.
+
+    RLM_FAKE_LLM=1 swaps in a scripted client and changes nothing else, so this
+    exercises the real loop, the real tool dispatch, the real recursion, the real
+    subprocess isolation and the real pytest scoring. A crash here is a crash in
+    production code.
+
+    The assertion is on `agent_status`, NOT on `task_success`: the fake follows a
+    fixed script and cannot solve anything, so 0% pass is the expected outcome.
+    What must hold is that nothing errored, timed out or crashed on the way.
+    """
+    import csv as csv_module
+    import os
+
+    csv_path = tmp_path / "fake.csv"
+    env = dict(os.environ)
+    env["RLM_FAKE_LLM"] = "1"
+    result = subprocess.run(
+        [sys.executable, "-m", "bench", "--repeats", "1", "--out", str(csv_path)],
+        cwd=PROJECT_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env=env,
+    )
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-2000:]
+
+    rows = list(csv_module.DictReader(csv_path.open()))
+    assert rows, "no runs were recorded"
+
+    broken = [
+        f"{r['task']}/{r['agent']}: {r['agent_status']} — {r['detail'][:120]}"
+        for r in rows
+        if r["agent_status"] != "done"
+    ]
+    assert not broken, "runs that did not complete cleanly:\n  " + "\n  ".join(broken)
+
+    # Every arm must have actually taken steps; a zero-step run means the loop
+    # exited before dispatching a single tool, which would make the "no errors"
+    # result meaningless.
+    for row in rows:
+        assert int(row["root_steps"]) > 1, f"{row['agent']} took {row['root_steps']} step(s)"
+
+
+def test_delegate_spawns_sub_agents_only_when_the_material_warrants_it():
+    """`delegate` must do real work on a big file and stay free on a small one."""
+    import io
+    from contextlib import redirect_stdout
+
+    sys.path.insert(0, str(PROJECT_ROOT))
+    from rlm_agent import metrics, tools
+    from rlm_agent.config import Settings
+
+    ondemand = Settings(delegation="ondemand")
+    big = tools.Workspace(PROJECT_ROOT / "tasks" / "03_large_context" / "start")
+
+    import os
+
+    os.environ["RLM_FAKE_LLM"] = "1"
+    try:
+        from rlm_agent import llm
+
+        llm._client = None  # force the fake to be picked up
+        metrics.reset()
+        with redirect_stdout(io.StringIO()):
+            out = tools.call(
+                "delegate", big, {"path": "pricing.py", "query": "which rules cap discounts?"},
+                "goal", ondemand,
+            )
+        assert not out.startswith("ERROR"), out[:300]
+        assert metrics.COUNTERS.sub_llm_calls > 0, "delegate made no sub-agent calls on an 83k file"
+
+        # And it must be refused where it is not offered, rather than silently working.
+        for policy in ("eager", "off"):
+            with redirect_stdout(io.StringIO()):
+                refused = tools.call(
+                    "delegate", big, {"path": "pricing.py", "query": "x"},
+                    "goal", Settings(delegation=policy),
+                )
+            assert refused.startswith("ERROR"), f"{policy} should refuse delegate, got: {refused[:200]}"
+    finally:
+        os.environ.pop("RLM_FAKE_LLM", None)
+        from rlm_agent import llm
+
+        llm._client = None
+
+
+def test_concurrent_section_compression_preserves_order():
+    """Sections are compressed in parallel but must merge top-to-bottom.
+
+    The whole value of a condensed extract is that its `L42-L58` references still
+    read in order. Concurrency that shuffled the sections would scramble those
+    silently — the output would look plausible and cite the wrong places. So this
+    asserts both determinism across repeated runs and ascending section order.
+    """
+    import io
+    import os
+    import re
+    from contextlib import redirect_stdout
+
+    sys.path.insert(0, str(PROJECT_ROOT))
+    from rlm_agent import llm, rlm
+    from rlm_agent.config import Settings
+
+    big = (PROJECT_ROOT / "tasks" / "03_large_context" / "start" / "pricing.py").read_text()
+    numbered = "\n".join(f"{i:>5}  {line}" for i, line in enumerate(big.splitlines(), 1))
+
+    def by_content(**kwargs):
+        # Derived from the chunk itself, so any variation in the final output can
+        # only come from ordering — never from the stub.
+        body = kwargs["user"].split("--- BEGIN", 1)[1]
+        match = re.search(r"^\s*(\d+)\s", body, re.M)
+        return f"[extract starting at line {match.group(1) if match else '?'}]"
+
+    os.environ["RLM_FAKE_LLM"] = "1"
+    original = llm.complete
+    llm.complete = by_content
+    try:
+        outputs = []
+        for _ in range(5):
+            with redirect_stdout(io.StringIO()):
+                outputs.append(
+                    rlm.compress(
+                        text=numbered, goal="g", label="x",
+                        settings=Settings(delegation="eager"),
+                    )
+                )
+        assert len(set(outputs)) == 1, "concurrent compression is not deterministic"
+
+        starts = [int(m) for m in re.findall(r"starting at line (\d+)", outputs[0])]
+        assert len(starts) > 1, "the fixture did not split into multiple sections"
+        assert starts == sorted(starts), f"sections merged out of order: {starts}"
+    finally:
+        llm.complete = original
+        os.environ.pop("RLM_FAKE_LLM", None)

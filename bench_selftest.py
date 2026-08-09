@@ -9,7 +9,7 @@ broke:
 
   1. root vs sub LLM calls are counted separately and correctly
   2. tokens are summed from the API's usage field, cache included
-  3. `use_rlm=False` really does make zero sub-agent calls
+  3. the `off` policy really does make zero sub-agent calls
   4. the RLM agent keeps its largest observation small; the baseline does not
 
 Point 4 is the mechanism the whole project is about, so it is worth asserting
@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rlm_agent import agent, llm, metrics, tools
-from rlm_agent.config import Settings
+from rlm_agent.config import DELEGATION_EAGER, DELEGATION_OFF, Settings
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 LARGE_FILE = PROJECT_ROOT / "tasks" / "03_large_context" / "start" / "pricing.py"
@@ -102,6 +102,8 @@ def _action(**overrides) -> dict:
         "tool": "done",
         "path": "",
         "query": "",
+        "start_line": 0,
+        "end_line": 0,
         "content": "",
         "old_text": "",
         "new_text": "",
@@ -120,7 +122,7 @@ def check(name: str, condition: bool, detail: str = "") -> None:
     """Report one assertion.
 
     `detail` is shown only on failure. It usually reads as an explanation of what
-    went wrong ("use_rlm=False is not taking effect"), so printing it next to a
+    went wrong ("the off policy is not taking effect"), so printing it next to a
     PASS would state the opposite of the result.
     """
     status = "PASS" if condition else "FAIL"
@@ -131,7 +133,7 @@ def check(name: str, condition: bool, detail: str = "") -> None:
         raise SystemExit(1)
 
 
-def run_scripted(*, use_rlm: bool, script: list[dict], workspace_root: Path):
+def run_scripted(*, delegation: str, script: list[dict], workspace_root: Path):
     """Run the real agent loop against the fake client, and return the counters."""
     metrics.reset()
     fake = FakeClient(script)
@@ -143,7 +145,7 @@ def run_scripted(*, use_rlm: bool, script: list[dict], workspace_root: Path):
     try:
         # Defaults on purpose: the thresholds under test must be the ones that
         # actually ship, or the selftest validates a configuration nobody runs.
-        settings = Settings(max_steps=10, use_rlm=use_rlm)
+        settings = Settings(max_steps=10, delegation=delegation)
         # The agent's TRACE is captured: it prints a 60,000-char observation in the
         # baseline case, which would bury the check results.
         with redirect_stdout(io.StringIO()):
@@ -178,8 +180,8 @@ def main() -> None:
 
         print(f"\nFixture: pricing.py ({big_chars:,} chars)")
 
-        print("\n1. Metering the RLM agent (use_rlm=True)")
-        result, fake, counters = run_scripted(use_rlm=True, script=list(script), workspace_root=root)
+        print("\n1. Metering the eager RLM agent (delegation=eager)")
+        result, fake, counters = run_scripted(delegation=DELEGATION_EAGER, script=list(script), workspace_root=root)
 
         check("the loop finished by calling done()", result.status == "done", result.status)
         check("root steps were counted", counters.root_steps == 2, f"{counters.root_steps}")
@@ -209,14 +211,14 @@ def main() -> None:
             f"largest observation {rlm_max_obs:,} chars"
         )
 
-        print("\n2. Metering the baseline agent (use_rlm=False)")
-        result, fake, counters = run_scripted(use_rlm=False, script=list(script), workspace_root=root)
+        print("\n2. Metering the baseline agent (delegation=off)")
+        result, fake, counters = run_scripted(delegation=DELEGATION_OFF, script=list(script), workspace_root=root)
 
         check("the loop finished by calling done()", result.status == "done", result.status)
         check(
             "the baseline makes ZERO sub-agent calls",
             counters.sub_llm_calls == 0,
-            f"{counters.sub_llm_calls} sub-calls — use_rlm=False is not taking effect",
+            f"{counters.sub_llm_calls} sub-calls — the off policy is not taking effect",
         )
         check(
             "so its total calls equal its root calls",

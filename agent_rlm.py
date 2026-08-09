@@ -16,24 +16,33 @@ from contextlib import redirect_stdout
 
 from bench.interface import AgentOutcome
 from rlm_agent import agent, metrics, tools
-from rlm_agent.config import Settings
+from rlm_agent.config import MAX_STEPS as CONFIG_MAX_STEPS
+from rlm_agent.config import DELEGATION_EAGER, ROOT_MODEL, Settings
 
 # Read from the environment so a benchmark sweep can vary them without editing
 # code (e.g. `BENCH_MAX_STEPS=15 python -m bench ...`). Both agents read the same
 # variables, so they always run under identical budgets.
-MAX_STEPS = int(os.environ.get("BENCH_MAX_STEPS", "30"))
-MODEL = os.environ.get("BENCH_MODEL", "claude-opus-5")
+#
+# The defaults come from config.py rather than being repeated here. Hardcoding
+# them would silently override any change made in config.py, which is a
+# particularly nasty bug in a benchmark: the run appears to succeed while
+# measuring a configuration you thought you had changed.
+MAX_STEPS = int(os.environ.get("BENCH_MAX_STEPS", str(CONFIG_MAX_STEPS)))
+MODEL = os.environ.get("BENCH_MODEL", ROOT_MODEL)
 
 
 def build_settings() -> Settings:
-    """The RLM configuration. The `use_rlm=True` line is the only difference
-    from `agent_baseline`; everything else is deliberately identical."""
+    """The EAGER delegation policy: any tool result over direct_char_limit is
+    compressed by sub-agents automatically, whether the agent wanted that or not.
+
+    The `delegation` line is the only difference from the other arms; everything
+    else is deliberately identical."""
     return Settings(
         root_model=MODEL,
         sub_model=MODEL,  # SAME model for root and sub-agents, so the comparison
         # is about architecture and not about model quality.
         max_steps=MAX_STEPS,
-        use_rlm=True,
+        delegation=DELEGATION_EAGER,
     )
 
 

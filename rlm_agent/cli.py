@@ -59,9 +59,15 @@ def build_parser() -> argparse.ArgumentParser:
     # exactly one respect: whether large tool output is compressed by sub-agents
     # or pasted in raw. This is the command-line equivalent of the benchmark's
     # agent_rlm / agent_baseline pair.
+    parser.add_argument("--delegation", choices=list(config.DELEGATION_MODES),
+                        default=config.DEFAULT_DELEGATION,
+                        help="when sub-agents are called: 'eager' compresses every "
+                             "large tool result automatically, 'ondemand' gives you a "
+                             "delegate tool to call yourself, 'off' never delegates "
+                             f"(default: {config.DEFAULT_DELEGATION})")
+    # Kept as a shorthand for the control group so existing commands still work.
     parser.add_argument("--no-rlm", action="store_true",
-                        help="disable recursive compression: large tool output goes "
-                             "into the context raw (the baseline for comparison)")
+                        help="shorthand for --delegation off")
     return parser
 
 
@@ -78,7 +84,7 @@ def main(argv: list[str] | None = None) -> int:
         leaf_char_limit=args.leaf_limit,
         max_rlm_depth=args.max_depth,
         allow_commands=not args.no_commands,
-        use_rlm=not args.no_rlm,
+        delegation=config.DELEGATION_OFF if args.no_rlm else args.delegation,
     )
 
     try:

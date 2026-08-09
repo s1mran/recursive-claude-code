@@ -1,0 +1,7 @@
+task,agent,run_number,task_success,tests_passed,tests_total,time_sec,root_steps,total_llm_calls,total_tokens,agent_status,detail
+01_reverse_string,agent_oracle,1,1,6,6,0.05,1,0,0,done,
+01_reverse_string,agent_noop,1,0,0,6,0.04,0,0,0,done,agent_noop intentionally does nothing
+02_flask_login,agent_oracle,1,1,11,11,0.05,1,0,0,done,
+02_flask_login,agent_noop,1,0,3,11,0.04,0,0,0,done,agent_noop intentionally does nothing
+03_large_context,agent_oracle,1,1,13,13,0.04,1,0,0,done,
+03_large_context,agent_noop,1,0,3,13,0.04,0,0,0,done,agent_noop intentionally does nothing

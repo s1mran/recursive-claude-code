@@ -16,7 +16,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import llm, metrics, tools, trace
-from .config import ROOT_MAX_TOKENS, Settings
+from .config import (
+    DELEGATION_EAGER,
+    DELEGATION_OFF,
+    DELEGATION_ONDEMAND,
+    ROOT_MAX_TOKENS,
+    Settings,
+)
 
 # ---------------------------------------------------------------------------
 # The action schema
@@ -38,15 +44,28 @@ ACTION_SCHEMA: dict[str, Any] = {
             "enum": [
                 "list_dir",
                 "read_file",
+                "read_lines",
                 "search_code",
                 "write_file",
                 "edit_file",
                 "run_command",
+                "delegate",
                 "done",
             ],
         },
         "path": {"type": "string", "description": "Project-relative path. '' if unused."},
-        "query": {"type": "string", "description": "search_code pattern. '' if unused."},
+        "query": {
+            "type": "string",
+            "description": "search_code pattern, or the delegate question. '' if unused.",
+        },
+        "start_line": {
+            "type": "integer",
+            "description": "read_lines: first line (1-based, inclusive). 0 if unused.",
+        },
+        "end_line": {
+            "type": "integer",
+            "description": "read_lines: last line (1-based, inclusive). 0 if unused.",
+        },
         "content": {"type": "string", "description": "write_file body. '' if unused."},
         "old_text": {"type": "string", "description": "edit_file: exact text to replace. '' if unused."},
         "new_text": {"type": "string", "description": "edit_file: replacement text. '' if unused."},
@@ -54,8 +73,8 @@ ACTION_SCHEMA: dict[str, Any] = {
         "summary": {"type": "string", "description": "done: what you accomplished. '' if unused."},
     },
     "required": [
-        "thought", "tool", "path", "query", "content",
-        "old_text", "new_text", "command", "summary",
+        "thought", "tool", "path", "query", "start_line", "end_line",
+        "content", "old_text", "new_text", "command", "summary",
     ],
     "additionalProperties": False,
 }
@@ -66,10 +85,13 @@ choosing exactly ONE tool per turn; the harness runs it and shows you the result
 
 TOOLS
   list_dir(path)                  List one directory. Use "." for the project root.
-  read_file(path)                 Read a file. Large files come back CONDENSED by a
-                                  sub-agent (see CONDENSED OUTPUT below).
-  search_code(query, path)        Regex/substring search across the project. Also
-                                  condensed when there are many hits. path is optional.
+  read_file(path)                 Read a whole file.
+  read_lines(path, start_line, end_line)
+                                  Read an EXACT slice of a file, 1-based and inclusive.
+                                  Never condensed, never summarised — the literal
+                                  characters. Use this before edit_file.
+  search_code(query, path)        Regex/substring search across the project.
+                                  path is optional.
   write_file(path, content)       Create or overwrite a file with the full content.
   edit_file(path, old_text, new_text)
                                   Replace old_text with new_text. old_text must appear
@@ -77,6 +99,7 @@ TOOLS
                                   including indentation. Prefer this over rewriting a
                                   whole file for small changes.
   run_command(command)            Run a shell command in the project directory.
+  delegate(path, query)           Ask sub-agents a question about a whole file.
   done(summary)                   Finish. Only call this when the task is actually complete.
 
 RULES
@@ -100,26 +123,75 @@ RULES
 # told its reads come back condensed; the baseline is told its reads come back
 # raw and may be cut off. Everything above this line is identical for both.
 
-_CONDENSED_TAIL = """
+# Stripped from the prompt unless the on-demand policy is active, so an agent is
+# never told about a tool its configuration would refuse.
+_DELEGATE_TOOL_LINE = (
+    "  delegate(path, query)           Ask sub-agents a question about a whole file.\n"
+)
+
+_EAGER_TAIL = """
 CONDENSED OUTPUT
 Large tool results do not reach you verbatim. A separate sub-agent reads the raw
 text with your current task in mind and returns only the relevant parts, with line
-references. If a condensed extract lacks a detail you need, say so in your thought
-and read a narrower target (a specific file, or a more precise search) to get it.
+references like L42-L58.
+
+Because a condensed extract is a summary, it is NOT safe to copy into edit_file's
+old_text — the exact spacing and punctuation may differ. When an extract points you
+at a range, call read_lines(path, start_line, end_line) to get the literal text
+first, then edit. read_lines is never condensed and costs no extra calls.
 """
 
-_RAW_TAIL = """
+_ONDEMAND_TAIL = """
+EXACT OUTPUT, AND WHEN TO DELEGATE
+Tool results reach you verbatim, exactly as produced. Very large results are cut
+off at a fixed size with a [TRUNCATED] note; narrow the request to see the rest.
+Reading, searching and running commands cost no extra model calls, so explore
+freely with them.
+
+You also have one tool that DOES cost extra model calls:
+
+  delegate(path, query)           Hand a whole file to sub-agents with a specific
+                                  question. They read it and return a distilled
+                                  answer. You never see the raw text.
+
+Use delegate when you need to UNDERSTAND something too large to read — "which of
+these rules apply to discounts", "summarise how errors are handled across this
+file". Do NOT use it for anything a search or a line range would answer exactly:
+locating a symbol, checking a constant, or getting text you intend to edit. Those
+are cheaper, exact, and immediate.
+
+For editing, always get the literal text with read_lines first. A delegated answer
+is a summary and will not match character-for-character.
+"""
+
+_OFF_TAIL = """
 RAW OUTPUT
 Tool results reach you verbatim, exactly as produced. Very large results are cut
 off at a fixed size, and the cut is marked with a [TRUNCATED] note telling you how
-much you did not see. If you hit one, read a narrower target (a specific file, or a
-more precise search) to get the rest.
+much you did not see. If you hit one, read a narrower target (a specific file, a
+line range via read_lines, or a more precise search) to get the rest.
 """
+
+_TAILS = {
+    DELEGATION_EAGER: _EAGER_TAIL,
+    DELEGATION_ONDEMAND: _ONDEMAND_TAIL,
+    DELEGATION_OFF: _OFF_TAIL,
+}
 
 
 def build_system_prompt(settings: Settings) -> str:
-    """Assemble the system prompt for whichever agent variant is running."""
-    return SYSTEM_PROMPT + (_CONDENSED_TAIL if settings.use_rlm else _RAW_TAIL)
+    """Assemble the system prompt for whichever delegation policy is running.
+
+    Each variant is told the truth about how ITS tools behave. Describing
+    condensed output to an agent that receives exact text (or vice versa) would
+    make the benchmark measure prompt accuracy instead of architecture.
+    """
+    tail = _TAILS.get(settings.delegation, _OFF_TAIL)
+    prompt = SYSTEM_PROMPT
+    if not settings.can_delegate_on_demand:
+        # Never advertise a tool this configuration would refuse.
+        prompt = prompt.replace(_DELEGATE_TOOL_LINE, "")
+    return prompt + tail
 
 
 def _observation_message(step: int, tool: str, observation: str) -> dict[str, Any]:

@@ -24,11 +24,14 @@ from contextlib import redirect_stdout
 
 from bench.interface import AgentOutcome
 from rlm_agent import agent, metrics, tools
-from rlm_agent.config import BASELINE_CHAR_LIMIT, Settings
+from rlm_agent.config import MAX_STEPS as CONFIG_MAX_STEPS
+from rlm_agent.config import BASELINE_CHAR_LIMIT, DELEGATION_OFF, ROOT_MODEL, Settings
 
-# Identical budgets to agent_rlm — same env vars, same defaults.
-MAX_STEPS = int(os.environ.get("BENCH_MAX_STEPS", "30"))
-MODEL = os.environ.get("BENCH_MODEL", "claude-opus-5")
+# Identical budgets to agent_rlm — same env vars, same config.py defaults, so a
+# model or step-cap change applies to both agents at once and cannot skew the
+# comparison by being applied to only one of them.
+MAX_STEPS = int(os.environ.get("BENCH_MAX_STEPS", str(CONFIG_MAX_STEPS)))
+MODEL = os.environ.get("BENCH_MODEL", ROOT_MODEL)
 
 # The truncation ceiling for raw tool output, in characters. The default is
 # derived from the model's real 1M-token context window (see config.py), which
@@ -47,7 +50,7 @@ def build_settings() -> Settings:
         root_model=MODEL,
         sub_model=MODEL,
         max_steps=MAX_STEPS,
-        use_rlm=False,  # <-- the entire difference from agent_rlm
+        delegation=DELEGATION_OFF,  # <-- the entire difference from the RLM arms
         baseline_char_limit=RAW_CHAR_LIMIT,
     )
 

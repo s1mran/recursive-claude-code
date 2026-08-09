@@ -31,8 +31,11 @@ from __future__ import annotations
 
 # Imported as a module (not `from .llm import complete`) so that tests can swap
 # `llm.complete` for a fake sub-agent — see selftest.py.
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+
 from . import llm, metrics, trace
-from .config import SUB_MAX_TOKENS, Settings
+from .config import DELEGATION_EAGER, SUB_MAX_TOKENS, Settings
 
 # ---------------------------------------------------------------------------
 # Prompts for the sub-agents. Note what they have in common: each is told the
@@ -182,12 +185,41 @@ def _truncate_raw(*, text: str, label: str, settings: Settings) -> str:
         return text
     trace.warn(
         f"{label}: {n:,} chars exceeds the {settings.baseline_char_limit:,}-char "
-        f"ceiling (~{settings.baseline_char_limit // 4:,} tokens), truncating (no RLM)"
+        f"ceiling (~{settings.baseline_char_limit // 4:,} tokens), truncating"
     )
     return (
         text[: settings.baseline_char_limit]
         + f"\n\n[TRUNCATED: only the first {settings.baseline_char_limit:,} of "
-        f"{n:,} characters are shown.]"
+        f"{n:,} characters are shown. Narrow the request (read_lines, a more "
+        f"specific search) to see the rest.]"
+    )
+
+
+def delegate(*, text: str, question: str, label: str, settings: Settings) -> str:
+    """One explicitly-requested sub-agent analysis. The `llm_query()` equivalent.
+
+    This is the on-demand counterpart to `compress()`. The difference is not the
+    machinery -- it reuses the same recursive splitting -- but WHO decided to
+    spend the calls. Here the agent asked for it by name, having already seen
+    enough of the material to judge that a distilled answer is worth paying for.
+
+    In the reference notebook this is `llm_query(query, sub_context)`, and the
+    reason it is a separate function rather than an automatic behaviour is the
+    whole point: cheap deterministic work (grep, slice, count) should cost zero
+    LLM calls, and only genuine comprehension should cost one.
+    """
+    # `question` replaces the root agent's inferred goal: the agent said exactly
+    # what it wants to know, so the sub-agents optimise for that rather than for
+    # a generic "keep what looks relevant".
+    return compress(
+        text=text,
+        goal=question,
+        label=label,
+        # Force the eager path for this one call, since the caller explicitly
+        # asked for compression. Without this override an "ondemand" agent would
+        # call delegate() and get its own raw text handed straight back.
+        settings=replace(settings, delegation=DELEGATION_EAGER),
+        depth=0,
     )
 
 
@@ -205,10 +237,14 @@ def compress(
     """
     n = len(text)
 
-    # --- Case 0: the RLM is switched off (the benchmark's control group).
-    # Hand back the raw text, capped. Every other line of this file is dead code
-    # for `agent_baseline`, which is exactly the point of the comparison.
-    if not settings.use_rlm:
+    # --- Case 0: automatic compression is not in force.
+    #
+    # Under "off" (the control group) and under "ondemand" (the paper's policy),
+    # tool output comes back EXACT. The difference between those two is not what
+    # happens here -- it is whether the agent also gets a `delegate` tool it can
+    # choose to call. Making exact the default is what lets an agent grep, slice
+    # and read precise text without paying for a sub-agent it did not ask for.
+    if not settings.auto_compress:
         return _truncate_raw(text=text, label=label, settings=settings)
 
     # --- Case 1: small enough. No LLM call at all — this is the common case
@@ -245,19 +281,36 @@ def compress(
     trace.rlm_enter(depth, label, n, "too big for one sub-agent")
     trace.rlm_split(depth, label, len(sections))
 
-    partials: list[str] = []
-    for i, section in enumerate(sections, start=1):
-        # THE RECURSIVE CALL. A section may itself be split again at depth+1,
-        # until depth hits max_rlm_depth.
-        partials.append(
-            compress(
-                text=section,
-                goal=goal,
-                label=f"{label} [section {i}/{len(sections)}]",
-                settings=settings,
-                depth=depth + 1,
-            )
+    # THE RECURSIVE CALL, run CONCURRENTLY. A section may itself be split again
+    # at depth+1, until depth hits max_rlm_depth.
+    #
+    # Sections are independent by construction -- each sub-agent sees only its own
+    # slice and the shared goal, and none of them reads another's result. So the
+    # only thing the original sequential loop bought was latency: four sections
+    # meant four round trips end to end when they could have been one.
+    #
+    # `executor.map` is used rather than as_completed because ORDER MATTERS: the
+    # merged extract keeps line references reading top-to-bottom, and shuffling
+    # the sections would silently scramble them.
+    def _one(indexed: tuple[int, str]) -> str:
+        i, section = indexed
+        return compress(
+            text=section,
+            goal=goal,
+            label=f"{label} [section {i}/{len(sections)}]",
+            settings=settings,
+            depth=depth + 1,
         )
+
+    if settings.max_parallel_sections > 1 and len(sections) > 1:
+        with ThreadPoolExecutor(
+            max_workers=min(settings.max_parallel_sections, len(sections))
+        ) as pool:
+            partials = list(pool.map(_one, enumerate(sections, start=1)))
+    else:
+        # Sequential fallback, kept so the concurrency can be switched off when
+        # debugging: an interleaved trace is much harder to read.
+        partials = [_one(item) for item in enumerate(sections, start=1)]
 
     combined = "\n\n".join(
         f"--- extract from section {i}/{len(partials)} ---\n{p}"

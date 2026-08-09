@@ -7,6 +7,7 @@ tagged with `RLM`, which makes the recursion visible at a glance.
 
 import os
 import sys
+import threading
 
 # Colour is nice but must not corrupt piped output, so we auto-disable it.
 _COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
@@ -25,8 +26,14 @@ RED = lambda s: _c("31", s)         # noqa: E731
 MAGENTA = lambda s: _c("35", s)     # noqa: E731
 
 
+# Sub-agent sections run on several threads now, and two threads printing at once
+# can interleave inside a single line. One lock keeps each trace line intact.
+_PRINT_LOCK = threading.Lock()
+
+
 def _emit(text: str) -> None:
-    print(text, flush=True)
+    with _PRINT_LOCK:
+        print(text, flush=True)
 
 
 def banner(task: str, project_dir: str, model: str, max_steps: int) -> None:

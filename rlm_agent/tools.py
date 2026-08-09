@@ -149,6 +149,62 @@ def read_file(workspace: Workspace, args: dict, goal: str, settings: Settings) -
     )
 
 
+def read_lines(workspace: Workspace, args: dict, goal: str, settings: Settings) -> str:
+    """Return an EXACT slice of a file. No sub-agent, no summary, no LLM call.
+
+    This is the `context[1000:2000]` of the reference implementation, and it
+    exists because a coding agent has a requirement a summariser cannot meet:
+    `edit_file` matches `old_text` character-for-character. A condensed extract
+    that says "L42-L58 defines the handler" is useless for that -- the agent
+    needs the 17 literal lines. So it asks for them, exactly, for free.
+
+    The slice is bounded, which is what makes it safe to be exact: a request for
+    10,000 lines is clamped rather than allowed to flood the context.
+    """
+    path = workspace.resolve(args.get("path", ""), must_exist=True)
+    if path.is_dir():
+        raise ToolError(f"{workspace.rel(path)} is a directory; use list_dir")
+    if _is_probably_binary(path):
+        raise ToolError(f"{workspace.rel(path)} looks like a binary file")
+
+    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    total = len(lines)
+
+    # 1-based and inclusive, matching the `L42-L58` convention the sub-agents
+    # emit and the way every editor numbers lines.
+    try:
+        start = int(args.get("start_line") or 1)
+        end = int(args.get("end_line") or total)
+    except (TypeError, ValueError):
+        raise ToolError("start_line and end_line must be integers") from None
+
+    if start < 1:
+        start = 1
+    if end > total:
+        end = total
+    if start > end:
+        raise ToolError(f"start_line ({start}) is after end_line ({end})")
+    if start > total:
+        raise ToolError(f"{workspace.rel(path)} has only {total} lines; start_line {start} is past the end")
+
+    selected = lines[start - 1 : end]
+    body = "\n".join(f"{i:>5}  {line}" for i, line in enumerate(selected, start=start))
+
+    note = ""
+    if len(body) > settings.exact_output_char_limit:
+        body = body[: settings.exact_output_char_limit]
+        note = (
+            f"\n[TRUNCATED at {settings.exact_output_char_limit:,} chars. "
+            f"Request a narrower line range to see the rest.]"
+        )
+
+    header = (
+        f"{workspace.rel(path)} lines {start}-{end} of {total} "
+        f"(exact text, not condensed)\n"
+    )
+    return header + body + note
+
+
 def search_code(workspace: Workspace, args: dict, goal: str, settings: Settings) -> str:
     """grep-style search across the project — also RLM-wrapped.
 
@@ -289,16 +345,67 @@ def run_command(workspace: Workspace, args: dict, goal: str, settings: Settings)
     )
 
 
+def delegate(workspace: Workspace, args: dict, goal: str, settings: Settings) -> str:
+    """Hand a file to sub-agents with a specific question. The agent's own choice.
+
+    This is `llm_query(query, sub_context)` from the reference implementation.
+    Everything else in this module is exact and free; this is the one tool that
+    deliberately spends sub-agent calls, and the agent only reaches for it when
+    it wants comprehension rather than retrieval -- "which rules touch discounts"
+    rather than "give me lines 40-60".
+    """
+    if not settings.can_delegate_on_demand:
+        raise ToolError(
+            "delegate is not available in this configuration; read the file "
+            "directly with read_file or read_lines"
+        )
+    question = (args.get("query") or "").strip()
+    if not question:
+        raise ToolError("delegate needs a query: the specific question to answer")
+
+    path = workspace.resolve(args.get("path", ""), must_exist=True)
+    if path.is_dir():
+        raise ToolError(f"{workspace.rel(path)} is a directory; delegate works on one file")
+    if _is_probably_binary(path):
+        raise ToolError(f"{workspace.rel(path)} looks like a binary file")
+
+    raw = path.read_text(encoding="utf-8", errors="replace")
+    numbered = "\n".join(f"{i:>5}  {line}" for i, line in enumerate(raw.splitlines(), start=1))
+
+    header = f"Sub-agent answer for {workspace.rel(path)} — question: {question}\n"
+    return header + rlm.delegate(
+        text=numbered or "(empty file)",
+        question=question,
+        label=f"delegate {workspace.rel(path)}",
+        settings=settings,
+    )
+
+
 # Dispatch table used by agent.py. `done` is handled by the loop itself, since
 # it controls termination rather than producing an observation.
 TOOLS = {
     "list_dir": list_dir,
     "read_file": read_file,
+    "read_lines": read_lines,
     "search_code": search_code,
     "write_file": write_file,
     "edit_file": edit_file,
     "run_command": run_command,
+    "delegate": delegate,
 }
+
+
+def available_tools(settings: Settings) -> list[str]:
+    """Which tools this configuration exposes to the agent.
+
+    `delegate` only exists under the on-demand policy. Advertising a tool that
+    would always error is worse than not advertising it: the agent burns a step
+    discovering the refusal.
+    """
+    names = [name for name in TOOLS if name != "delegate"]
+    if settings.can_delegate_on_demand:
+        names.append("delegate")
+    return names
 
 
 def describe_args(tool: str, args: dict) -> str:

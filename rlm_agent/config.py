@@ -52,9 +52,13 @@ LEAF_CHAR_LIMIT = 24_000
 # back -- only how long you wait for it. Four sections stop being four round
 # trips and become roughly one.
 #
+# Sized to match MAX_CONCURRENT_LLM_CALLS so a split of up to 8 sections clears
+# in a single wave rather than two. Beyond that the global ceiling below is what
+# binds, and queueing there is preferable to provoking a rate limit.
+#
 # Set to 1 to go back to sequential, which is worth doing when debugging: a
 # concurrent trace interleaves and is much harder to follow.
-MAX_PARALLEL_SECTIONS = 4
+MAX_PARALLEL_SECTIONS = 8
 
 # A ceiling on API calls in flight across the WHOLE process, independent of the
 # per-split fan-out above. Recursion multiplies: depth 0 splitting into 4, each

@@ -354,3 +354,96 @@ def test_concurrent_section_compression_preserves_order():
     finally:
         llm.complete = original
         os.environ.pop("RLM_FAKE_LLM", None)
+
+
+def test_balanced_splitting_is_lossless_and_adds_no_calls():
+    """Sections must divide evenly without changing content or section count.
+
+    Balance is a latency optimisation: sections run in parallel, so the slowest
+    one is the critical path, and a greedy 24k/24k/2k split waits on a full-size
+    section while a tiny one idles. The two things that must NOT change are the
+    bytes (accuracy) and the number of sections (cost) -- an extra section is an
+    extra API call, which would make this a trade rather than a free win.
+    """
+    sys.path.insert(0, str(PROJECT_ROOT))
+    from rlm_agent.config import Settings
+    from rlm_agent.rlm import _split_into_sections
+
+    settings = Settings()
+    big = (PROJECT_ROOT / "tasks" / "03_large_context" / "start" / "pricing.py").read_text()
+    numbered = "\n".join(f"{i:>5}  {line}" for i, line in enumerate(big.splitlines(), 1))
+
+    for text in (numbered, numbered[:50_000], numbered[:30_000], numbered * 2):
+        limit = settings.leaf_char_limit
+        sections = _split_into_sections(text, limit)
+
+        # Lossless: concatenating the sections must reproduce the input exactly.
+        assert "".join(sections) == text, "splitting altered or dropped content"
+
+        # No ceiling violation.
+        assert all(len(s) <= limit for s in sections), "a section exceeded the leaf limit"
+
+        # No extra calls: never more sections than the minimum the ceiling forces.
+        minimum = max(1, -(-len(text) // limit))
+        assert len(sections) <= minimum, (
+            f"{len(sections)} sections where {minimum} suffice — that is an extra API call"
+        )
+
+        # Actually balanced: the largest section should not dwarf the mean. A
+        # greedy pack fails this (a 2k remainder next to a 24k section).
+        if len(sections) > 1:
+            mean = len(text) / len(sections)
+            assert max(len(s) for s in sections) <= mean * 1.35, (
+                f"sections are unbalanced: sizes={[len(s) for s in sections]}"
+            )
+
+
+def test_parallel_and_sequential_compression_agree_exactly():
+    """Concurrency must be an optimisation, never a behaviour change.
+
+    Same input through both paths must yield the same bytes and the same number
+    of sub-agent calls. If concurrency changed either, it would be buying latency
+    with accuracy or with cost, which is the whole thing it must not do.
+    """
+    import io
+    import os
+    import threading
+    from contextlib import redirect_stdout
+
+    sys.path.insert(0, str(PROJECT_ROOT))
+    from rlm_agent import llm, rlm
+    from rlm_agent.config import Settings
+
+    big = (PROJECT_ROOT / "tasks" / "03_large_context" / "start" / "pricing.py").read_text()
+    numbered = "\n".join(f"{i:>5}  {line}" for i, line in enumerate(big.splitlines(), 1))
+
+    os.environ["RLM_FAKE_LLM"] = "1"
+    original = llm.complete
+    try:
+        results = {}
+        for parallel in (1, 8):
+            calls = []
+            lock = threading.Lock()
+
+            def stub(**kwargs):
+                # Reply derived from the input, so any divergence between the two
+                # runs can only come from ordering or from a missed section.
+                with lock:
+                    calls.append(len(kwargs["user"]))
+                return f"[extract of {len(kwargs['user'])} chars]"
+
+            llm.complete = stub
+            with redirect_stdout(io.StringIO()):
+                out = rlm.compress(
+                    text=numbered, goal="g", label="f",
+                    settings=Settings(delegation="eager", max_parallel_sections=parallel),
+                )
+            results[parallel] = (out, len(calls))
+
+        assert results[1][0] == results[8][0], "parallel and sequential produced different output"
+        assert results[1][1] == results[8][1], (
+            f"call counts differ: sequential={results[1][1]} parallel={results[8][1]}"
+        )
+    finally:
+        llm.complete = original
+        os.environ.pop("RLM_FAKE_LLM", None)

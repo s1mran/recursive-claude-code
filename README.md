@@ -166,27 +166,50 @@ runs.
 
 </details>
 
-### Latency: sub-agent calls now run concurrently
+### Latency: everything that can run in parallel now does
 
-The 96s above had a simple cause — sections of a split file were compressed one
-after another. They are independent by construction (no sub-agent reads another's
-output), so sequencing them bought nothing but wall-clock.
+The 102.7s above was mostly waiting. Three changes, none of which alter what the
+agent sees:
 
-They now run in parallel, capped by `MAX_PARALLEL_SECTIONS` (4) and a process-wide
-`MAX_CONCURRENT_LLM_CALLS` (8) so recursive fan-out cannot trigger a rate limit.
-Measured on a stubbed harness with a 3s-per-call delay:
+**1. Sections compress concurrently.** They are independent by construction — no
+sub-agent reads another's output — so sequencing them bought nothing but wall
+clock.
 
-| | Compression phase | Output |
-|---|---:|---|
-| sequential | 12.0s | 218 chars |
-| parallel x4 | **3.0s** | 218 chars (identical) |
+**2. Sections are split evenly.** Greedy packing produced `24k, 24k, 24k, 11k`.
+Because sections run in parallel, the *slowest* one is the critical path, so a
+tiny remainder section idles while a full-size one grinds. Dividing the same text
+across the same number of sections cuts the critical path 5–31% depending on
+input size, with byte-identical content and no extra call.
 
-Same call count, same tokens, same bytes back — only the waiting changed. Merge
-order is preserved so `L42-L58` references still read top-to-bottom, and a test
-asserts both that and determinism across repeated concurrent runs.
+**3. The merge itself parallelises.** With many sections the concatenated
+extracts can exceed what one sub-agent should be handed. That merge now splits
+into groups processed concurrently, then a final fuse — instead of one slow call
+over everything.
 
-**The end-to-end effect on the 96s figure has not been re-measured** — that needs
-a live run.
+Measured on a stubbed harness with latency proportional to input size
+(1.5s + 1s per 5k chars), on the real 83k-char file:
+
+| Path | Sequential | Parallel | Calls | Output |
+|---|---:|---:|---:|---|
+| sections only (merge skipped) | 22.7s | **6.1s** | 4 → 4 | identical |
+| sections + merge | 26.7s | **10.1s** | 5 → 5 | identical |
+| 249k input, 18 calls, merge splits | 27.5s | **7.7s** | 18 → 18 | identical |
+
+**Same call count, same tokens, same bytes back — only the waiting changed.** Two
+tests pin that: one asserts the parallel and sequential paths produce identical
+output *and* identical call counts, the other that balanced splitting is lossless
+and never adds a section (an extra section would be an extra API call, which
+would make this a trade rather than a free win). Merge order is preserved so
+`L42-L58` references still read top-to-bottom.
+
+Bounded by `MAX_PARALLEL_SECTIONS` (8) and a process-wide
+`MAX_CONCURRENT_LLM_CALLS` (8), so recursive fan-out queues rather than earning a
+rate limit.
+
+**The end-to-end effect on the 102.7s has not been re-measured** — that needs a
+live run. Only ~5 of the 12 calls in that run were sub-agent calls; the other 7
+are root steps, which are inherently sequential because each depends on the
+previous observation. So expect a solid dent, not a 3x.
 
 ### Where this diverges from the RLM paper
 

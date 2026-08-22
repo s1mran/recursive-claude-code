@@ -13,15 +13,15 @@ I ran three agents on the same task: modify a 2,000-line file. Identical loop,
 tools, model, prompts, step budget. One setting differs — when a sub-agent gets
 called.
 
-→ Compress every large read automatically: 87,898 tokens, 12 API calls, 103s
-→ Let the agent decide when to compress: 157,320 tokens, 5 calls, 35s
-→ Never compress: 156,263 tokens, 5 calls, 26s
+→ Compress every large read automatically: 90,979 tokens, 12 API calls, 57s
+→ Let the agent decide when to compress: 157,424 tokens, 5 calls, 24s
+→ Never compress: 156,157 tokens, 5 calls, 27s
 
 All three passed every test, three runs each.
 
 Look at the middle row. That agent had a delegation tool, a prompt explaining
-exactly when to reach for it — and across three runs it never used it once. Not
-reluctantly. Never.
+exactly when to reach for it — and it has never used it once. Not in those three
+runs, not in the three before them in an earlier session. Never.
 
 So it collapsed into the baseline. Same steps, same calls, same tokens.
 
@@ -38,24 +38,30 @@ Given the choice, it skipped straight to reading.
 
 Two other things I didn't expect:
 
-The eager version still halves token usage — 88k vs 156k — but pays 5 extra API
-calls and 4x the wall clock for it. And it needs 2 more steps than the others,
+The eager version still cuts token usage 1.7x — 91k vs 156k — but pays 5 extra
+API calls and 2x the wall clock for it. And it needs 2 more steps than the others,
 which is exactly the summary-then-re-read tax showing up in the data.
 
 The baseline's cost was never the read. 156k tokens across 5 calls is ~31k per
 call: expensive because it carries the whole file in history on every subsequent
 turn. Accumulation, not retrieval. That's the real thing compression buys.
 
-I also went after the latency, which had an embarrassingly simple cause — the
-sub-agent calls ran one after another. Sections of a split file are independent,
-so sequencing them bought nothing but waiting. Concurrent now: 4x faster on that
-phase, byte-identical output, same calls and tokens. The only real constraints
-were keeping merge order stable so line references still read top-to-bottom, and
-capping in-flight requests so recursion couldn't fan out into a rate limit.
+That 2x used to be 4x. The latency had an embarrassingly simple cause — the
+sub-agent calls ran one after another, and the sections they work on are
+independent, so sequencing them bought nothing but waiting. I also found the
+splitter was packing them unevenly (24k, 24k, 24k, 11k), which matters once
+they're parallel: the slowest section is the whole critical path.
 
-Caveat I want to be loud about: this is 3 runs on one task. Enough to see the
-spread is small (<5% within an arm), not enough to generalise across task types.
-My harness prints "TIE" for gaps under 15% specifically to stop me fooling myself.
+Fixing both took the eager arm from 103s to 57s at identical token cost. Same
+calls, same bytes back, just less waiting. The constraints worth naming: merge
+order has to stay stable so line references still read top-to-bottom, and
+in-flight requests need a ceiling so recursion can't fan out into a rate limit.
+
+Caveat I want to be loud about: this is 3 runs on one task, and the environment
+is noisier than that. One baseline run took 120s against 27s and 25s for its
+siblings — same tokens, same steps, just a slow day on the API. That one run drags
+the mean to 57s while the median stays 27s, which is why everything above is a
+median. My harness prints "TIE" for gaps under 15% for the same reason.
 
 Nothing here was an accuracy argument. All nine runs scored 13/13. It's entirely
 about cost — and which cost you're short of decides the answer.
@@ -81,6 +87,4 @@ makes everything above it more trustworthy, not less.
 "other things I didn't expect" paragraphs; the delegation finding stands alone.
 The first two lines carry the hook, since LinkedIn truncates around 200 chars.
 
-**Before posting:** numbers should match
-`results/runs-20260809-163427.csv`, and note those runs predate the concurrency
-fix — so the 103s figure does not include it. Say so if anyone asks.
+**Before posting:** numbers should match `results/runs-20260822-173717.csv`.

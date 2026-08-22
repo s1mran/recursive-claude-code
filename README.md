@@ -119,50 +119,57 @@ model, prompts and step budget.
 
 | Arm | Delegation | Pass | Steps | LLM calls | *of which sub* | **Tokens** | Time |
 |---|---|---|---:|---:|---:|---:|---:|
-| `agent_rlm` | eager | 3/3 | 7 | 12 | **5** | **87,898** | 102.7s |
-| `agent_rlm_ondemand` | on demand | 3/3 | 5 | 5 | **0** | 157,320 | 35.0s |
-| `agent_baseline` | off | 3/3 | 5 | 5 | 0 | 156,263 | 26.3s |
+| `agent_rlm` | eager | 3/3 | 7 | 12 | **5** | **90,979** | 57.0s |
+| `agent_rlm_ondemand` | on demand | 3/3 | 5 | 5 | **0** | 157,424 | 24.4s |
+| `agent_baseline` | off | 3/3 | 5 | 5 | 0 | 156,157 | 27.3s |
 
-Raw data: [`results/runs-20260809-163427.csv`](results/runs-20260809-163427.csv)
+Raw data: [`results/runs-20260822-173717.csv`](results/runs-20260822-173717.csv)
 
-**The on-demand agent never delegated once.** It had the `delegate` tool, the
-prompt explained when to use it, and across three runs it chose not to — every
-time. It read the file, searched it, pulled exact line ranges, and edited. On this
-task it is indistinguishable from the baseline: same steps, same calls, same
-tokens, same result.
+**The on-demand agent never delegated once — now across two independent runs.**
+It has the `delegate` tool and a prompt explaining when to use it, and in six runs
+spanning two sessions it has never called it. Not reluctantly. Never. It reads the
+file, searches it, pulls exact line ranges, and edits. On this task it is
+indistinguishable from the baseline: same steps, same calls, same tokens, same
+result — and the 2.9s between them is smaller than the noise (see below).
 
-That is the most useful thing in the table. Coding work is dominated by
-*retrieval* — find the exact text, change it — and retrieval is precisely what a
-lossy summary is bad at. The paper's policy is sound; it just has little to do on
-a task like this. Recursive summarisation earns its keep when you need to
-*comprehend* more than fits, not when you need to locate and edit.
+That replication is what makes it the most useful thing here. Coding work is
+dominated by *retrieval* — find the exact text, change it — and retrieval is
+precisely what a lossy summary is bad at. The paper's policy is sound; it simply
+has little to do on a task like this. Recursive summarisation earns its keep when
+you need to *comprehend* more than fits, not when you need to locate and edit.
 
-**Eager compression still halves tokens, and still costs latency.** 87,898 vs
-156,263 is a 1.8x reduction, bought with 5 extra API calls and ~4x the wall clock.
-It also took 2 more steps than the other arms (7 vs 5) — consistent with an agent
-that gets a summary, then has to go back for the literal text before it can edit.
+**Eager compression trades tokens for latency, and the trade got cheaper.**
+90,979 vs 156,157 tokens is a 1.7x reduction, now costing 2.1x the wall clock
+instead of 3.9x — see the latency section below. It still takes 2 more steps than
+the other arms (7 vs 5), which is the summary-then-re-read tax showing up in the
+data.
 
-**Accuracy was never the differentiator.** All nine runs scored 13/13. Nothing
-here is a correctness argument; it is entirely a cost argument, and which cost you
-care about decides the answer.
+**Accuracy was never the differentiator.** All nine runs scored 13/13, as did all
+nine in the previous session. Nothing here is a correctness argument; it is
+entirely a cost argument, and which cost you care about decides the answer.
 
-> **N=3 on one task.** Enough to see that the run-to-run spread is small (tokens
-> vary <5% within an arm), not enough to generalise across task types. Tasks 01
-> and 02 are omitted because both files sit under the 4,000-char inline threshold,
-> where all three arms are byte-identical by construction.
+> **N=3 on one task**, and the environment is noisier than that sample can
+> absorb. One `agent_baseline` run took **120.1s** against 27.3s and 25.2s for its
+> siblings — with normal token and step counts, so it was not doing more work.
+> That single run drags the arm's *mean* to 57.5s while its median stays 27.3s,
+> which is why every figure in this table is a median.
 >
-> These runs **predate the concurrency fix below**, so the 102.7s does not include
-> it.
+> Tasks 01 and 02 are omitted because both files sit under the 4,000-char inline
+> threshold, where all three arms are byte-identical by construction.
 
 <details>
-<summary>Earlier run: Opus, 2 arms, N=1</summary>
+<summary>Previous runs</summary>
 
-The first head-to-head, kept for reference —
+**2026-08-09** — same config, before the parallelism work:
+[`results/runs-20260809-163427.csv`](results/runs-20260809-163427.csv). Eager
+87,898 tokens / 102.7s, on-demand 157,320 / 35.0s, baseline 156,263 / 26.3s. All
+13/13.
+
+**2026-08-08** — `claude-opus-5`, effort high/low, 2 arms, 1 run per task:
 [`results/runs-opus5-eager-vs-off.csv`](results/runs-opus5-eager-vs-off.csv).
-`claude-opus-5`, effort high/low, 1 run per task. Eager used 74,230 tokens vs the
-baseline's 155,482 on task 03, at 96.2s vs 28.6s, both 13/13. Tasks 01 and 02 came
-out identical to within 0.4%, which is what prompted dropping them from later
-runs.
+Eager 74,230 tokens vs baseline 155,482 on task 03, at 96.2s vs 28.6s, both 13/13.
+Tasks 01 and 02 came out identical to within 0.4%, which is what prompted dropping
+them from later runs.
 
 </details>
 
@@ -206,10 +213,18 @@ Bounded by `MAX_PARALLEL_SECTIONS` (8) and a process-wide
 `MAX_CONCURRENT_LLM_CALLS` (8), so recursive fan-out queues rather than earning a
 rate limit.
 
-**The end-to-end effect on the 102.7s has not been re-measured** — that needs a
-live run. Only ~5 of the 12 calls in that run were sub-agent calls; the other 7
-are root steps, which are inherently sequential because each depends on the
-previous observation. So expect a solid dent, not a 3x.
+**Measured end to end:** the eager arm went from **102.7s to 57.0s (-44%)** on
+the real benchmark, at unchanged token cost (87,898 → 90,979, within run-to-run
+spread). The gap to the baseline narrowed from 3.9x to 2.1x.
+
+How much of that -44% is attributable is worth stating carefully. `agent_rlm` is
+the only arm that makes sub-agent calls, so it is the only one the change *can*
+affect — yet `agent_rlm_ondemand`, which makes **zero** sub-calls, also came in
+30% faster in the same session. That movement has to be environmental. So the
+parallelism plainly helped, and the honest estimate of its size is "most of the
+44%, not all of it". The remaining 7 root steps are inherently sequential — each
+prompt contains the previous observation — so ~57s is close to the floor for this
+task without changing the agent loop itself.
 
 ### Where this diverges from the RLM paper
 
